@@ -1,0 +1,191 @@
+Name     TMS9900_SBC_V4;
+PartNo   00;
+Date     06/05/26;
+Revision 24Q;
+Designer A. Cameron;
+Company  None;
+Assembly TMS99105 SBC;
+Location U44;
+Device   g22v10;
+
+/*
+  TMS9900 SBC V4 - GAL22V10 Memory Management
+  TMS9900 BIG ENDIAN - A0 is MSB, A15 is LSB
+
+    PSEL LOW  = mapping enabled  - SA reflects 6116 output
+    PSEL HIGH = mapping disabled - SA forced zero (COMMON behaviour)
+
+
+  Address regions:
+    COMMON  = !A0 & !A1 & !A2 & !A3  (0x0000-0x0FFF) always page 0
+    ROM     =  A0 &  A1 &  A2 &  A3  (0xF000-0xFFFF) always page 0
+    PAGED   =  everything from 0x1000-0xEFFF
+    RAM     =  everything except ROM during MEM cycle
+*/
+
+/* ---- INPUT PINS ---- */
+PIN  1 =  CLK;          /* 16MHz oscillator - wire TMS99105_CLKIN    */
+PIN  2 =  A0;           /* CPU address bit 0 (MSB)                   */
+PIN  3 =  A1;           /* CPU address bit 1                         */
+PIN  4 =  A2;           /* CPU address bit 2                         */
+PIN  5 =  A3;           /* CPU address bit 3                         */
+PIN  6 =  MAP_REG;      /* CPU address bit 4                         */
+PIN  7 =  PIO_D4;       /* PIO data bus bit 4                        */
+PIN  8 =  PIO_D5;       /* PIO data bus bit 5                        */
+PIN  9 =  PIO_D6;       /* PIO data bus bit 6                        */
+PIN 10 =  ALATCH;       /* Replaced !MEM with CPU Address Latch Strobe */
+PIN 11 =  PSEL;         /* page select (active low = mapping enabled)*/
+PIN 13 =  PIO_D7;       /* PIO data bus bit 7                        */
+
+/* ---- OUTPUT PINS ---- */
+PIN 23 =  !MAP_SEL;
+PIN 22 =  !ROM_SEL;     /* active low - ROM 0xF000-0xFFFF            */
+PIN 21 =  !RAM_SEL;     /* active low - RAM (COMMON + PAGED)         */
+PIN 20 =  !PSEL_G;      /* PSEL_G gated version of PSEL              */
+PIN 19 =  WAIT;         /* active high - wait state                  */
+PIN 18 =  ALATCH2;      /* Assigned to Pin 18 to clean up logic analyzer tracking */
+PIN 17 =  SA0;          /* HM628512 A0 physical page bit 0           */
+PIN 16 =  SA1;          /* HM628512 A1 physical page bit 1           */
+PIN 15 =  SA2;          /* HM628512 A2 physical page bit 2           */
+PIN 14 =  SA3;          /* HM628512 A3 physical page bit 3           */
+
+/* ---- INTERMEDIATE NODES ---- */
+
+/* ROM = virtual segment F (0xF000-0xFFFF) */
+IS_ROM = A0 & A1 & A2 & A3;
+
+/* COMMON = virtual segment 0 (0x0000-0x0FFF) */
+IS_COMMON = !A0 & !A1 & !A2 & !A3;
+
+/*
+  PAGED region = every 4K segment except 0 and F.
+
+  This four-product-term form is deliberately used instead of:
+
+      !IS_COMMON & !IS_ROM
+
+  because the expanded form exceeds the product-term capacity of
+  the SA2/SA3 macrocells in the GAL22V10.
+
+  Truth:
+      segment 0 -> IS_PAGED = 0
+      segments 1-D -> IS_PAGED = 1
+      segment E & F -> IS_PAGED = 0
+*/
+IS_PAGED =
+      ( A0 & !A2)
+    # ( A1 & !A3)
+    # ( A2 & !A1)
+    # ( A3 & !A0);
+/*
+IS_PAGED =
+      (A0 & !A1)
+    # (A1 & !A2)
+    # (A2 & !A0)
+    # (A3 & !A0);
+*/
+
+/* ---- EQUATIONS ---- */
+
+/* ROM: 0xF000-0xFFFF */
+ROM_SEL = IS_ROM;
+
+/* RAM: everything except ROM */
+RAM_SEL = !IS_ROM;
+
+/* WAIT: ROM only - RAM runs without wait states */
+WAIT = ROM_SEL;
+
+/*
+  SA0-SA3: transparent mapping gated by PSEL
+
+  PSEL LOW  = mapping enabled  - SA driven from 6116 via PIO
+  PSEL HIGH = mapping disabled - SA forced zero
+
+  COMMON (0x0000-0x0FFF) and ROM (0xF000-0xFFFF) are always
+  forced to physical page 0 regardless of PSEL.
+
+  No MAP_WIN decode needed - 0xE800 is now normal RAM.
+*/
+
+/*
+  Clean internal 1-cycle delayed clock synchronization
+  to allow PSEL etc. to settle and for the 6116 to propagate
+  the addresses through the 22V10 GAL.
+*/
+ALATCH2.D = !ALATCH;
+
+/*
+  PSEL gated with our stabilized latch window at the 2nd clock cycle
+  within ALATCH and works during the data cycle.
+*/
+PSEL_G.D = !PSEL & ALATCH2;
+
+/*
+  Both PSEL and PSEL_G ensure MAP_SEL is free of glitches.
+  Use PSEL for early enabling of the 6116 to account for propagation
+  delay in getting stable page addresses to the GAL.
+*/
+MAP_SEL.D = !PSEL # !MAP_REG;
+
+/*
+  Mapping condition.
+
+  Only virtual segments 1 through E are allowed to use mapper page
+  bits. COMMON (segment 0) and ROM (segment F) force SA0-SA3 low.
+*/
+MAP_COND = PSEL_G & IS_PAGED; 
+
+SA0.D = PIO_D4 & MAP_COND;
+SA1.D = PIO_D5 & MAP_COND;
+SA2.D = PIO_D6 & MAP_COND;
+SA3.D = PIO_D7 & MAP_COND;
+
+/* Unused outputs */
+/* NC23 = 'b'0; */
+/* NC20 = 'b'0; */
+
+
+/*=========================================================
+  MEMORY MAP
+
+  0x0000-0x0FFF  COMMON
+      RAM_SEL
+      SA=0000 always page 0
+
+  0x1000-0xEFFF  PAGED
+      RAM_SEL
+      SA=PIO_D4-D7 when PSEL LOW / PSEL_G active
+
+  0xF000-0xFFFF  ROM
+      ROM_SEL
+      SA=0000 always page 0
+
+  0xE800-0xEFFF now normal paged RAM - MAP_WIN removed
+
+  HARDWARE:
+  6116 /WE  = IOWR
+  6116 /CS  = CRU_EN (or GND)
+  6116 /OE  = MRD
+  6116 D4-D7 direct to GAL pins 7,8,9,13
+  No 373 latch needed
+  No OR gate needed
+  PSEL -> GAL PIN 11
+
+  Rev 24Q:
+      COMMON and ROM explicitly excluded from mapper page bits
+      using product-term-efficient IS_PAGED decode.
+
+  Rev 24C:
+      COMMON hardware enforced via address decode.
+      Power-on safe - no MAP_INIT needed for COMMON.
+
+  Rev 24B:
+      Address terms removed - 6116 handles naturally.
+
+  Rev 24A:
+      Registered SA outputs clocked by /MRD (PIN 1).
+
+  Rev 24:
+      CRU write path, PSEL gating, MAP_WIN freed.
+=========================================================*/

@@ -76,6 +76,28 @@ The SBC uses a GAL22V10 (U44) as a page mapper providing:
 - CRU-based programming via `LDCR`/`STCR` at `MAP_WIN_BASE = 0x80C0`
 - PSEL controlled via ST7 in the status register (set by the PSEL XOPs)
 
+The GAL source (WinCUPL, rev 24Q) is [`U44_GAL22V10.PLD`](U44_GAL22V10.PLD).
+Its equations, in short:
+
+| Output | Equation | Purpose |
+|---|---|---|
+| `ROM_SEL`, `WAIT` | `A0 & A1 & A2 & A3` | segment F is the ROM, with a wait state |
+| `RAM_SEL` | `!(A0 & A1 & A2 & A3)` | everything else is RAM |
+| `ALATCH2` (registered) | `ALATCH2.D = !ALATCH` | ALATCH delayed one GAL clock |
+| `PSEL_G` (registered) | `PSEL_G.D = !PSEL & ALATCH2` | mapping enabled, past the address phase |
+| `MAP_SEL` (registered) | `MAP_SEL.D = !PSEL # !MAP_REG` | enables the 6116 (mapping on, or a map-register CRU access) |
+| `SA0`-`SA3` (registered) | `SAx.D = PIO_D(4+x) & PSEL_G & IS_PAGED` | the page number from the 6116, forced to 0 for segments 0, E and F and with mapping off |
+
+The GAL is clocked by the inverted 16MHz, so its registers load on edges
+at about 0, +62, +125 and +187ns after ALATCH rises. `SA0`-`SA3` are loaded on
+the +62ns edge and held for the whole bus cycle, so a write always sees one
+page. The 6116's page number must therefore be settled before that edge:
+measured, a 55ns 6116 settles at about +45ns, which leaves only ~17ns and
+lets an occasional instruction fetch from a high page (11, 13, 14) read the
+previous page. A 35ns part (IDT6116SA35P) restores ~37ns of margin. Making
+`SA0`-`SA3` combinational instead fixes the read margin but drops the page
+before a write has finished, so mapped writes also land in page 0; do not.
+
 ### How the address space is used
 
 As used by Shell 6.5:
