@@ -67,6 +67,14 @@ address lines are clamped low, and they become valid once PSEL_G goes low.
 
 ![Paged Memory Mapper Timing](PSEL_TIMING.png)
 
+The diagram above is the design intent. Measured on the board with GAL 24Q
+(logic analyser at 50 MS/s, so ±20ns; the rest from the TMS99105A data
+manual), one bus cycle looks like this:
+
+![Paged memory cycle timing, GAL 24Q, measured](PAGED_MEMORY_TIMING.png)
+
+([SVG](PAGED_MEMORY_TIMING.svg))
+
 ### Hardware — GAL22V10 Page Mapper
 
 The SBC uses a GAL22V10 (U44) as a page mapper providing:
