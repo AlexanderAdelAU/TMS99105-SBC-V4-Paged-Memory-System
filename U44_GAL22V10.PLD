@@ -68,9 +68,9 @@ IS_COMMON = !A0 & !A1 & !A2 & !A3;
   the SA2/SA3 macrocells in the GAL22V10.
 
   Truth:
-      segment 0 -> IS_PAGED = 0
-      segments 1-D -> IS_PAGED = 1
-      segment E & F -> IS_PAGED = 0
+      segment 0    -> IS_PAGED = 0
+      segments 1-E -> IS_PAGED = 1
+      segment F    -> IS_PAGED = 0
 */
 IS_PAGED =
       ( A0 & !A2)

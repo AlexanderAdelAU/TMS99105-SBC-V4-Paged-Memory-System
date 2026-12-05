@@ -67,13 +67,15 @@ address lines are clamped low, and they become valid once PSEL_G goes low.
 
 ![Paged Memory Mapper Timing](PSEL_TIMING.png)
 
-The diagram above is the design intent. Measured on the board with GAL 24Q
-(logic analyser at 50 MS/s, so ±20ns; the rest from the TMS99105A data
-manual), one bus cycle looks like this:
+The diagram above is the design intent. The diagram below is one steady
+paged bus cycle on the board with GAL 24Q. Each row says what drives the
+signal and what starts it. Times are from ALATCH ↑: measured with a logic
+analyser at 50 MS/s (±20ns), the rest from the TMS99105A data manual and
+the part datasheets.
 
-![Paged memory cycle timing, GAL 24Q, measured](PAGED_MEMORY_TIMING.png)
+![Paged memory cycle, GAL 24Q: what starts each signal](PAGED_MEMORY_SIGNALS.png)
 
-([SVG](PAGED_MEMORY_TIMING.svg))
+([SVG](PAGED_MEMORY_SIGNALS.svg))
 
 ### Hardware — GAL22V10 Page Mapper
 
@@ -94,17 +96,45 @@ Its equations, in short:
 | `ALATCH2` (registered) | `ALATCH2.D = !ALATCH` | ALATCH delayed one GAL clock |
 | `PSEL_G` (registered) | `PSEL_G.D = !PSEL & ALATCH2` | mapping enabled, past the address phase |
 | `MAP_SEL` (registered) | `MAP_SEL.D = !PSEL # !MAP_REG` | enables the 6116 (mapping on, or a map-register CRU access) |
-| `SA0`-`SA3` (registered) | `SAx.D = PIO_D(4+x) & PSEL_G & IS_PAGED` | the page number from the 6116, forced to 0 for segments 0, E and F and with mapping off |
+| `SA0`-`SA3` (registered) | `SAx.D = PIO_D(4+x) & PSEL_G & IS_PAGED` | the page number from the 6116, forced to 0 for segments 0 and F and with mapping off |
 
-The GAL is clocked by the inverted 16MHz, so its registers load on edges
-at about 0, +62, +125 and +187ns after ALATCH rises. `SA0`-`SA3` are loaded on
-the +62ns edge and held for the whole bus cycle, so a write always sees one
-page. The 6116's page number must therefore be settled before that edge:
-measured, a 55ns 6116 settles at about +45ns, which leaves only ~17ns and
-lets an occasional instruction fetch from a high page (11, 13, 14) read the
-previous page. A 35ns part (IDT6116SA35P) restores ~37ns of margin. Making
-`SA0`-`SA3` combinational instead fixes the read margin but drops the page
-before a write has finished, so mapped writes also land in page 0; do not.
+The GAL is clocked by the inverted 16MHz that also drives the CPU's CLKIN,
+so its registers load on edges locked to ALATCH and CLKOUT, at about 0, +62,
++125 and +188ns after ALATCH rises. `SA0`-`SA3` are loaded on the +62ns edge
+and held for the whole bus cycle, so a write always sees one page.
+
+The critical path is the 6116's address, not its enable:
+
+- ALATCH ↑ → U2/U3 '373 (transparent) → A0-A3 valid at about +22ns.
+- → U26 '157 (MAP_REG high selects A0-A3) → 6116 A7-A10 at about +32ns.
+- → 6116 address access → page on PIO D4-D7 at about +45ns (55ns part).
+- → loaded into `SA0`-`SA3` on the +62ns GAL edge, valid at +69ns.
+- → RAM data at about +134ns; the CPU needs it by +158ns (30ns before
+  CLKOUT ↓ at +188ns).
+
+`MAP_SEL` is registered, but `!PSEL` keeps it low for as long as mapping is
+on, so in a run of paged cycles the 6116 is already enabled and only its
+address changes. `MAP_SEL` only falls (on the first GAL edge after PSEL is
+latched, +69ns) in the first cycle after PSEL goes low; that cycle is in
+common memory (the gates and stack), where `SA0`-`SA3` are forced to 0.
+
+With a 55ns 6116 the page settles only ~17ns before the +62ns edge, and an
+occasional instruction fetch from a high page (11, 13, 14) reads the
+previous page. To recover margin, speed up the parts on the address path:
+
+- 6116: IDT6116SA35P (35ns), ~37ns of margin.
+- U2 (A0-A3 latch): 74F373 or 74ACT/74AHCT373 instead of 74LS373.
+- U26: 74F157 or 74ACT/74AHCT157 instead of 74LS157.
+
+74HC parts do not help: they are no faster than LS, and their CMOS input
+levels do not suit the LS-driven bus (HCT/ACT/AHCT have TTL-level inputs).
+
+Two GAL changes have been tried and rejected:
+
+- Combinational `SA0`-`SA3`: fixes the read margin but drops the page
+  before a write has finished, so mapped writes also land in page 0.
+- Combinational `MAP_SEL` (24U): no useful gain, since `MAP_SEL` does not
+  change in steady paged cycles.
 
 ### How the address space is used
 
