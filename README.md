@@ -67,15 +67,15 @@ address lines are clamped low, and they become valid once PSEL_G goes low.
 
 ![Paged Memory Mapper Timing](PSEL_TIMING.png)
 
-The diagram above is the design intent. The diagram below is one steady
-paged bus cycle on the board with GAL 24Q. Each row says what drives the
-signal and what starts it. Times are from ALATCH ↑: measured with a logic
-analyser at 50 MS/s (±20ns), the rest from the TMS99105A data manual and
-the part datasheets.
+The diagram above is the design intent. The diagram below is the timing
+the paged read cycle requires, defined from the control signals (GAL 24Q
+equations and the TMS99105A bus timing), not from the parts fitted. The
+table under it gives the spec each part must meet. Times are in ns from
+ALATCH ↑.
 
-![Paged memory cycle, GAL 24Q: what starts each signal](PAGED_MEMORY_SIGNALS.png)
+![Paged memory read cycle, GAL 24Q: required timing](PAGED_MEMORY_READ_TIMING.png)
 
-([SVG](PAGED_MEMORY_SIGNALS.svg))
+([SVG](PAGED_MEMORY_READ_TIMING.svg))
 
 ### Hardware — GAL22V10 Page Mapper
 
@@ -99,42 +99,44 @@ Its equations, in short:
 | `SA0`-`SA3` (registered) | `SAx.D = PIO_D(4+x) & PSEL_G & IS_PAGED` | the page number from the 6116, forced to 0 for segments 0 and F and with mapping off |
 
 The GAL is clocked by the inverted 16MHz that also drives the CPU's CLKIN,
-so its registers load on edges locked to ALATCH and CLKOUT, at about 0, +62,
-+125 and +188ns after ALATCH rises. `SA0`-`SA3` are loaded on the +62ns edge
-and held for the whole bus cycle, so a write always sees one page.
+so its registers load on edges locked to ALATCH and CLKOUT, at 0, +62.5,
++125 and +187.5ns after ALATCH rises. Each register can only use inputs that
+are valid at its edge; the previous cycle's state is not relied on.
 
-The critical path is the 6116's address, not its enable:
+- PSEL comes from the U3 '373, which is transparent while ALATCH is high.
+  It is valid at about +22ns, so the edge at 0 cannot be relied on to see
+  it. It is first sampled valid on the +62.5 edge.
+- `MAP_SEL` (6116 /CS and /OE) and `PSEL_G` are registered from PSEL, so
+  they are defined from +69.5ns (+62.5 + tCO).
+- Critical path: `MAP_SEL` is set on one GAL edge and `SA0`-`SA3` load
+  on the next (+125), so PIO D4-D7 must be valid by +118ns.
 
-- ALATCH ↑ → U2/U3 '373 (transparent) → A0-A3 valid at about +22ns.
-- → U26 '157 (MAP_REG high selects A0-A3) → 6116 A7-A10 at about +32ns.
-- → 6116 address access → page on PIO D4-D7 at about +45ns (55ns part).
-- → loaded into `SA0`-`SA3` on the +62ns GAL edge, valid at +69ns.
-- → RAM data at about +134ns; the CPU needs it by +158ns (30ns before
-  CLKOUT ↓ at +188ns).
+Required timing (GAL22V10D-10: tCO = tSU = 7ns; t1, t2 are estimates):
 
-`MAP_SEL` is registered, but `!PSEL` keeps it low for as long as mapping is
-on, so in a run of paged cycles the 6116 is already enabled and only its
-address changes. `MAP_SEL` only falls (on the first GAL edge after PSEL is
-latched, +69ns) in the first cycle after PSEL goes low; that cycle is in
-common memory (the gates and stack), where `SA0`-`SA3` are forced to 0.
+| Symbol | Path | Required |
+| --- | --- | --- |
+| t1 | ALATCH ↑ to A0-A3, PSEL valid (A/D + U2/U3 '373) | ≈22ns |
+| t2 | A0-A3 to 6116 address (U26 '157) | ≈10ns |
+| tACS | 6116: `MAP_SEL` low to PIO D4-D7 valid | ≤ 62.5 − tCO − tSU = 48.5ns |
+| tAA | 6116: address (+32) to PIO D4-D7 valid (+118) | ≤ 86ns |
+| tRAM | `SA0`-`SA3` valid (+132) to RAM data (+158) | ≤ 26ns |
+| tDS | CPU read data setup before CLKOUT ↓ (+187.5) | 30ns |
 
-With a 55ns 6116 the page settles only ~17ns before the +62ns edge, and an
-occasional instruction fetch from a high page (11, 13, 14) reads the
-previous page. To recover margin, speed up the parts on the address path:
-
-- 6116: IDT6116SA35P (35ns), ~37ns of margin.
-- U2 (A0-A3 latch): 74F373 or 74ACT/74AHCT373 instead of 74LS373.
-- U26: 74F157 or 74ACT/74AHCT157 instead of 74LS157.
-
-74HC parts do not help: they are no faster than LS, and their CMOS input
-levels do not suit the LS-driven bus (HCT/ACT/AHCT have TTL-level inputs).
+- tACS of the 6116 is the critical-path spec: one GAL period less tCO and tSU.
+- tRAM is what the HM628512 and data buffers must meet when `SA0`-`SA3` load
+  on the +125 edge.
+- Making PSEL valid before a GAL edge earlier in the cycle (faster U3, or a
+  GAL edge between +22 and the SA load) moves the whole chain earlier and
+  relaxes tRAM.
+- Faster latches and multiplexer for U2/U3/U26: 74F or 74ACT/74AHCT (TTL-level
+  inputs). 74HC is no faster than LS and its CMOS input levels do not suit
+  the LS-driven bus.
 
 Two GAL changes have been tried and rejected:
 
-- Combinational `SA0`-`SA3`: fixes the read margin but drops the page
-  before a write has finished, so mapped writes also land in page 0.
-- Combinational `MAP_SEL` (24U): no useful gain, since `MAP_SEL` does not
-  change in steady paged cycles.
+- Combinational `SA0`-`SA3`: drops the page before a write has finished,
+  so mapped writes also land in page 0.
+- Combinational `MAP_SEL` (24U): did not remove the failures.
 
 ### How the address space is used
 
