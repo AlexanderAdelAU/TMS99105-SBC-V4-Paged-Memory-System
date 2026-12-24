@@ -34,7 +34,7 @@ moments, is the job of an **overlay manager**.
 ### Memory Mapper Schematic
 
 Most designs would just add a 74LS612 memory mapper, but you can build your own
-with just a 74LS157 multiplexer and a 6116 2K memory chip. The 74LS157
+with a 74LS157/74F157 multiplexer and a 6116-compatible 2K memory chip. The multiplexer
 multiplexes the different address lines depending on the state the memory
 mapper is in. There are two states: one where the memory chip is programmed
 with the segment pages, and the other where it outputs the page number for a
@@ -51,31 +51,76 @@ or in total 16 segments * 16 pages * 4k bytes or 1M bytes of memory.
 </p>
 
 *Schematic showing the GAL22V10 (U44) page mapper, 6116 mapper RAM (IC4),
-74LS157 segment address multiplexer (U26), and CRU interface (U31). Note: when
+74LS157 segment address multiplexer (U26, now fitted with a 74F157), and CRU interface (U31). Note: when
 PSEL_G is high, SA0–SA3 are forced low — all segments map to physical page 0.*
 
-### Page Mapper Timing
+### Page Mapper Timing — zero-wait-state hardware
 
-The key design criterion for this memory mapper is to ensure that the addresses
-have enough time to get from the 6116 to the GAL during the memory cycle. This
-is done by allowing the true PSEL (from the CPU, which derives MAP_SEL) to
-enable the 6116 as soon as ALATCH goes high, and by using it to derive a
-secondary PSEL_G signal that is delayed by one 16MHz clock cycle relative to
-the falling edge of the true PSEL. This is achieved by clocking PSEL with an
-inverted ALATCH signal inside the GAL. Thus while PSEL_G is high the paged
-address lines are clamped low, and they become valid once PSEL_G goes low.
+The original design intent is to enable the 6116 early using PSEL and to
+register the physical page address on SA0–SA3. The following original diagram
+shows the intended relationship, not a measured timing trace.
 
-![Paged Memory Mapper Timing](PSEL_TIMING.png)
+![Original paged memory mapper timing](PSEL_TIMING.png)
 
-The diagram above is the design intent. The diagram below is the timing
-the paged read cycle requires, defined from the control signals (GAL 24Q
-equations and the TMS99105A bus timing), not from the parts fitted. The
-table under it gives the spec each part must meet. Times are in ns from
-ALATCH ↑.
+Hardware testing on 23–24 December 2026 established that the mapper can operate
+without RAM wait states at a 16MHz CPU clock, with the following configuration:
 
-![Paged memory read cycle, GAL 24Q: required timing](PAGED_MEMORY_READ_TIMING.png)
+| Device | Working configuration |
+|---|---|
+| U2/U3 | 74LS373 address/PSEL latches |
+| U26 | 74F157 segment-address multiplexer |
+| IC4 | 15ns 6116-compatible mapper SRAM |
+| U44 | GAL22V10D-10, unchanged Rev 24Q |
+| GAL clock | CPU CLKIN through three series 74LS04 inverters |
+| RAM / ROM wait states | Zero / original ROM wait state retained |
 
-([SVG](PAGED_MEMORY_READ_TIMING.svg))
+The 32MHz master oscillator and the CPU's 16MHz CLKIN are unchanged. Only the
+phase of the GAL's 16MHz clock is adjusted. The three inverters preserve the
+original inverted polarity and add approximately 20ns relative to the
+single-inverter arrangement (assuming 10ns per gate; actual delays are not
+measured). The faster multiplexer and lookup RAM reduce the address path
+latency. The later sampling edge can then capture that data on an earlier
+clock cycle than a premature edge would allow.
+
+#### Experimental results
+
+All rows below use Rev 24Q unless otherwise indicated; the extra wait-state
+test changes only the WAIT equation.
+
+| U26 | IC4 | Clock gates | RAM waits | Result |
+|---|---|---:|---:|---|
+| 74LS157 | 55ns | 1 | 0 | Some page tests fail |
+| 74LS157 | 15ns | 1 | 0 | Fail |
+| 74LS157 | 55ns | 1 | 1 | FETCH3 and MIRROR pass |
+| 74LS157 | 15ns | 1 | 1 | FETCH3 and MIRROR pass |
+| 74F157 | 15ns | 1 | 0 | Boots; FETCH3 raises INT2 |
+| 74F157 | 15ns | 2 | 0 | Boot exception |
+| **74F157** | **15ns** | **3** | **0** | **Boot, FETCH3 and MIRROR pass** |
+| 74F157 | 55ns | 3 | 0 | Fail when older SRAM reinstalled |
+| 74F157 | 15ns | 3 | 0 | Pass again after restoring faster SRAM |
+| 74F157 | 15ns | 0 (direct) | 0 | Does not boot |
+
+The successful tests reported:
+
+```text
+%MIRROR
+mapped-write mirror test (128 words per page)
+seg 8: 128 128 128 128 128 128 128 128 128 128 128 128 128 128 128
+seg 9: 128 128 128 128 128 128 128 128 128 128 128 128 128 128 128
+30 pages mirrored
+%FETCH3
+fetch test 3: 189 per run, 400 runs per page
+no XOP:    -> 0 pages failed
+with XOP:  -> 0 pages failed
+```
+
+With 16MHz CLKIN, the GAL clock period is 62.5ns and CPU CLKOUT has a
+250ns period. For a 50% duty cycle and an illustrative 10ns gate delay,
+the nominal GAL rising-edge phases relative to the CPU CLKIN rising edge
+are 0ns (direct), 41.25ns (one gate), 20ns (two gates) and 61.25ns
+(three gates). These are **not measured phases**. The TMS99105A/TMS99110A
+Preliminary Data Manual (November 1982), Figure 36, p.96, explicitly
+does not specify the input-to-output clock phase relationship.
 
 ### Hardware — GAL22V10 Page Mapper
 
@@ -87,56 +132,149 @@ The SBC uses a GAL22V10 (U44) as a page mapper providing:
 - PSEL controlled via ST7 in the status register (set by the PSEL XOPs)
 
 The GAL source (WinCUPL, rev 24Q) is [`U44_GAL22V10.PLD`](U44_GAL22V10.PLD).
-Its equations, in short:
+Its active equations remain unchanged:
 
 | Output | Equation | Purpose |
 |---|---|---|
-| `ROM_SEL`, `WAIT` | `A0 & A1 & A2 & A3` | segment F is the ROM, with a wait state |
-| `RAM_SEL` | `!(A0 & A1 & A2 & A3)` | everything else is RAM |
-| `ALATCH2` (registered) | `ALATCH2.D = !ALATCH` | ALATCH delayed one GAL clock |
-| `PSEL_G` (registered) | `PSEL_G.D = !PSEL & ALATCH2` | mapping enabled, past the address phase |
-| `MAP_SEL` (registered) | `MAP_SEL.D = !PSEL # !MAP_REG` | enables the 6116 (mapping on, or a map-register CRU access) |
-| `SA0`-`SA3` (registered) | `SAx.D = PIO_D(4+x) & PSEL_G & IS_PAGED` | the page number from the 6116, forced to 0 for segments 0 and F and with mapping off |
+| `ROM_SEL`, `WAIT` | `A0 & A1 & A2 & A3` | Segment F is ROM, with a wait state |
+| `RAM_SEL` | `!(A0 & A1 & A2 & A3)` | Everything else is RAM |
+| `ALATCH2` (registered) | `ALATCH2.D = !ALATCH` | Registered inverse of ALATCH |
+| `PSEL_G` (registered) | `PSEL_G.D = !PSEL & ALATCH2` | Mapping enabled when the previous ALATCH2 state permits it |
+| `MAP_SEL` (registered) | `MAP_SEL.D = !PSEL # !MAP_REG` | Enables IC4 during mapped access or mapper CRU access |
+| `SA0`–`SA3` (registered) | `SAx.D = PIO_D(4+x) & PSEL_G & IS_PAGED` | Page bits, forced to zero if mapping is not permitted |
 
-The GAL is clocked by the inverted 16MHz that also drives the CPU's CLKIN,
-so its registers load on edges locked to ALATCH and CLKOUT, at 0, +62.5,
-+125 and +187.5ns after ALATCH rises. Each register can only use inputs that
-are valid at its edge; the previous cycle's state is not relied on.
+PSEL is latched by U3, transparent while ALATCH is high; IC4's /CS and
+/OE are both driven by physical /MAP_SEL. PSEL_G and MAP_SEL have
+active-low physical pins; the equations use their logical asserted
+values. At each rising GAL clock edge, registers sample the **previous**
+registered state of other outputs. SA outputs are updated every edge,
+not latched once for an entire bus transaction.
 
-- PSEL comes from the U3 '373, which is transparent while ALATCH is high.
-  It is valid at about +22ns, so the edge at 0 cannot be relied on to see
-  it. It is first sampled valid on the +62.5 edge.
-- `MAP_SEL` (6116 /CS and /OE) and `PSEL_G` are registered from PSEL, so
-  they are defined from +69.5ns (+62.5 + tCO).
-- Critical path: `MAP_SEL` is set on one GAL edge and `SA0`-`SA3` load
-  on the next (+125), so PIO D4-D7 must be valid by +118ns.
+#### Timing case A — consecutive mapped accesses (IC4 already enabled)
 
-Required timing (GAL22V10D-10: tCO = tSU = 7ns; t1, t2 are estimates):
+![Rev 24Q consecutive mapped-read timing: one versus three inverters](PAGED_MEMORY_READ_TIMING_24Q_3INV.svg)
 
-| Symbol | Path | Required |
-| --- | --- | --- |
-| t1 | ALATCH ↑ to A0-A3, PSEL valid (A/D + U2/U3 '373) | ≈22ns |
-| t2 | A0-A3 to 6116 address (U26 '157) | ≈10ns |
-| tACS | 6116: `MAP_SEL` low to PIO D4-D7 valid | ≤ 62.5 − tCO − tSU = 48.5ns |
-| tAA | 6116: address (+32) to PIO D4-D7 valid (+118) | ≤ 86ns |
-| tRAM | `SA0`-`SA3` valid (+132) to RAM data (+158) | ≤ 26ns |
-| tDS | CPU read data setup before CLKOUT ↓ (+187.5) | 30ns |
+The diagram is a calculated example, not a logic-analyser trace. It assumes
+ALATCH rises at t=0 and falls at 62ns, IC4 is already enabled, and the previous
+ALATCH2 and logical PSEL_G states are asserted. It compares the effect of
+sampling a new virtual segment mapped to a nonzero page.
 
-- tACS of the 6116 is the critical-path spec: one GAL period less tCO and tSU.
-- tRAM is what the HM628512 and data buffers must meet when `SA0`-`SA3` load
-  on the +125 edge.
-- Making PSEL valid before a GAL edge earlier in the cycle (faster U3, or a
-  GAL edge between +22 and the SA load) moves the whole chain earlier and
-  relaxes tRAM.
-- Faster latches and multiplexer for U2/U3/U26: 74F or 74ACT/74AHCT (TTL-level
-  inputs). 74HC is no faster than LS and its CMOS input levels do not suit
-  the LS-driven bus.
+| Address-path parameter (ns) | Original estimate | Working estimate |
+|---|---:|---:|
+| ALATCH rise to latched address/PSEL | 22 | 22 |
+| U26 propagation | 10 (74LS157) | 7 (74F157) |
+| IC4 address access | 55 | 15 |
+| GAL input setup | 7 | 7 |
+| Earliest setup-valid address capture | 94 | 51 |
 
-Two GAL changes have been tried and rejected:
+The 43ns difference is a model estimate, not measured savings. The GAL setup
+and clock-to-output values of 7ns are the existing GAL22V10D-10 timing
+assumptions; device-specific timing limits and loading must be confirmed.
 
-- Combinational `SA0`-`SA3`: drops the page before a write has finished,
-  so mapped writes also land in page 0.
-- Combinational `MAP_SEL` (24U): did not remove the failures.
+For the illustrated alignment, the single-inverter GAL edge at 38ns is
+too early (setup is not satisfied until 51ns). Its next opportunity is
+100.5ns. With three inverters, the first edge moves to 58ns, which is late
+enough to capture the data but still one clock opportunity earlier than
+100.5ns. Thus an additional 20ns clock delay can recover **62.5 − 20 =
+42.5ns** in effective capture latency. This is conditional on the registered
+mapping condition being asserted at the chosen edge.
+
+The manual's Figure 37 (p.97) places its bus timing reference a quarter
+CLKOUT period after the preceding falling edge; the following falling edge
+is 187.5ns after that reference. ALATCH rises 11–15ns after the reference
+(Section 11.6, p.95). With an illustrative 13ns ALATCH rise delay, the
+sample is therefore at +174.5ns from ALATCH, with read data required by
++144.5ns (30ns setup). This corrects the earlier illustrative diagram's
++187.5/+157.5ns ALATCH-relative assumption. The precise threshold references
+and device delays must be accounted for in a worst-case timing budget.
+
+Assuming the main RAM and return-buffer path takes 70ns (55 + 15):
+
+| Example (ns from ALATCH rise) | 1 gate, 15ns | 3 gates, 15ns | 3 gates, 55ns |
+|---|---:|---:|---:|
+| Earliest setup-valid IC4 capture opportunity | 100.5 | 58 | 120.5 |
+| SA available after assumed 7ns tCO | 107.5 | 65 | 127.5 |
+| Projected CPU data available (+70) | 177.5 | 135 | 197.5 |
+| Margin to illustrative 144.5ns read deadline | −33 | +9.5 | −53 |
+
+These are **conditional settling margins**, not guarantees that the page
+address remains correct throughout the data phase. The registered ALATCH2
+pulse propagates through PSEL_G and can subsequently force SA to page zero.
+In this example the three-inverter zero transition occurs near 190ns,
+after the nominal CPU sample at 174.5ns; the actual minimum clock-to-output,
+memory contamination delay, and data hold time are not established.
+Write timing must be checked separately: extending a cycle with READY does
+not necessarily delay the start of the main RAM write pulse.
+
+#### Timing case B — IC4 newly enabled by registered MAP_SEL
+
+![Rev 24Q mapper-enable timing](PAGED_MEMORY_READ_TIMING_24Q_ENABLE.svg)
+
+The address path and the enable path operate in parallel. A conservative
+data-valid condition, assuming no contention and /WE inactive, is:
+
+```text
+tPIO = max(taddress + tAA, tCS + tCE, tOE + tOE_access)
+tSA_capture >= tPIO + tSU
+tSA_valid = tSA_capture + tCO
+```
+
+When MAP_SEL is asserted at one GAL edge, the next edge is a candidate
+for capturing the translated data. The enable-to-data budget is:
+
+```text
+tCE (and tOE_access) <= 62.5 - 7 - 7 = 48.5ns
+```
+
+A 15ns enable-access assumption gives 33.5ns margin; a 55ns assumption
+gives −6.5ns. The actual SRAM data sheet must establish the separate
+address, chip-enable and output-enable times. The diagram deliberately
+illustrates a different phase/initial-state example, including a possible
+page-zero interval before the CPU sample; it is not a claim that the
+passing hardware exhibits that exact trace.
+
+#### Next experiment — faster address latches
+
+Replacing U2/U3 74LS373 with TTL-compatible 74F373 latches may give
+additional setup margin. As an illustrative estimate only, reducing
+ALATCH-to-latched-address/PSEL latency from 22ns to 9ns would change
+the address-path setup time from 51ns to 38ns:
+
+| Address path (ns) | Current | Proposed |
+|---|---:|---:|
+| ALATCH to latched A0–A3 and PSEL | 22 | 9 |
+| 74F157 | 7 | 7 |
+| 15ns SRAM | 15 | 15 |
+| GAL setup | 7 | 7 |
+| Setup satisfied | 51 | 38 |
+| Setup slack at example 58ns edge | 7 | 20 |
+
+This is potentially 13ns of extra input setup slack. It does not
+automatically improve the main RAM return deadline or guarantee correct
+SA hold timing. Earlier PSEL can also change which GAL edge first enables
+IC4. Check the actual 74F373 D-to-Q, latch-enable-to-Q, setup/hold and
+minimum propagation delays, loading, and local decoupling. Test U2/U3
+one at a time if practicable, with Rev 24Q, three clock inverters and
+zero RAM waits unchanged. **This latch upgrade is proposed, not tested.**
+
+#### Engineering status
+
+The three-inverter configuration is the working reference, not yet a
+worst-case timing-qualified design. Actual delay varies with device,
+supply, temperature and loading. Repeat cold and warm boot tests and
+FETCH3/MIRROR, check that unrelated pages (especially page zero) remain
+unchanged during writes, and characterize clock phase and minimum-delay
+margin before treating the solution as production-robust.
+
+Combinational SA outputs and combinational MAP_SEL have previously been
+tried and rejected. Removing the ALATCH2 dependency from PSEL_G alone also
+did not resolve zero-wait-state operation. The 32MHz clock remains an
+alternative for a deliberately designed phase generator or revised
+pipeline, but it is not necessary for the demonstrated configuration.
+
+The older [read timing drawing](PAGED_MEMORY_READ_TIMING.svg) is retained
+for historical reference; the two Rev 24Q diagrams above supersede its
+fixed phase and timing assumptions.
 
 ### How the address space is used
 
