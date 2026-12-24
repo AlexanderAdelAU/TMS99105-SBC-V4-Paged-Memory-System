@@ -69,7 +69,7 @@ without RAM wait states at a 16MHz CPU clock, with the following configuration:
 |---|---|
 | U2/U3 | 74LS373 address/PSEL latches |
 | U26 | 74F157 segment-address multiplexer |
-| IC4 | 15ns 6116-compatible mapper SRAM |
+| IC4 | IDT6116SA35P, 35ns mapper SRAM |
 | U44 | GAL22V10D-10, unchanged Rev 24Q |
 | GAL clock | CPU CLKIN through three series 74LS04 inverters |
 | RAM / ROM wait states | Zero / original ROM wait state retained |
@@ -85,20 +85,23 @@ clock cycle than a premature edge would allow.
 #### Experimental results
 
 All rows below use Rev 24Q unless otherwise indicated; the extra wait-state
-test changes only the WAIT equation.
+test changes only the WAIT equation. The faster SRAM used in these tests was
+subsequently identified by its fitted part marking as IDT6116SA35P (35ns),
+not the initially assumed 15ns. The older 55ns device's exact part number
+has not been confirmed.
 
 | U26 | IC4 | Clock gates | RAM waits | Result |
 |---|---|---:|---:|---|
 | 74LS157 | 55ns | 1 | 0 | Some page tests fail |
-| 74LS157 | 15ns | 1 | 0 | Fail |
+| 74LS157 | 35ns | 1 | 0 | Fail |
 | 74LS157 | 55ns | 1 | 1 | FETCH3 and MIRROR pass |
-| 74LS157 | 15ns | 1 | 1 | FETCH3 and MIRROR pass |
-| 74F157 | 15ns | 1 | 0 | Boots; FETCH3 raises INT2 |
-| 74F157 | 15ns | 2 | 0 | Boot exception |
-| **74F157** | **15ns** | **3** | **0** | **Boot, FETCH3 and MIRROR pass** |
+| 74LS157 | 35ns | 1 | 1 | FETCH3 and MIRROR pass |
+| 74F157 | 35ns | 1 | 0 | Boots; FETCH3 raises INT2 |
+| 74F157 | 35ns | 2 | 0 | Boot exception |
+| **74F157** | **35ns** | **3** | **0** | **Boot, FETCH3 and MIRROR pass** |
 | 74F157 | 55ns | 3 | 0 | Fail when older SRAM reinstalled |
-| 74F157 | 15ns | 3 | 0 | Pass again after restoring faster SRAM |
-| 74F157 | 15ns | 0 (direct) | 0 | Does not boot |
+| 74F157 | 35ns | 3 | 0 | Pass again after restoring faster SRAM |
+| 74F157 | 35ns | 0 (direct) | 0 | Does not boot |
 
 The successful tests reported:
 
@@ -152,110 +155,139 @@ not latched once for an entire bus transaction.
 
 #### Timing case A — consecutive mapped accesses (IC4 already enabled)
 
-![Rev 24Q consecutive mapped-read timing: one versus three inverters](PAGED_MEMORY_READ_TIMING_24Q_3INV.svg)
+![Rev 24Q consecutive mapped-read timing: corrected 35ns SRAM](PAGED_MEMORY_READ_TIMING_24Q_3INV.svg)
 
 The diagram is a calculated example, not a logic-analyser trace. It assumes
 ALATCH rises at t=0 and falls at 62ns, IC4 is already enabled, and the previous
-ALATCH2 and logical PSEL_G states are asserted. It compares the effect of
-sampling a new virtual segment mapped to a nonzero page.
+ALATCH2 and logical PSEL_G states are asserted. The clock phase is illustrative.
 
-| Address-path parameter (ns) | Original estimate | Working estimate |
+IC4 is an **IDT6116SA35P (35ns)**. The original manufacturer's
+[IDT6116SA/LA datasheet, DSC-3089/03, February 2001, p.6](https://ece-classes.usc.edu/ee459/library/datasheets/6116SA.pdf)
+specifies:
+
+| Read timing (ns) | Symbol | Fitted 35ns grade | IDT 55ns grade (comparison only) |
+|---|---|---:|---:|
+| Address access, max | tAA | 35 | 55 |
+| Chip-select access, max | tACS | 35 | 50 |
+| Output-enable access, max | tOE | 20 | 40 |
+| Address-change output hold, min | tOH | 5 | 5 |
+| Chip deselect to high-Z, max | tCHZ | 15 | 30 |
+| Output disable to high-Z, max | tOHZ | 13 | 30 |
+
+The 55ns IDT grade in this datasheet is military-temperature-rated;
+the actual old 55ns SRAM has not been identified as that particular device.
+Both grades have the same specified minimum address-change output hold.
+The high-Z timing limits are characterized by the manufacturer, rather
+than production tested.
+
+| Address-path parameter (ns) | Original estimate | Current model |
 |---|---:|---:|
 | ALATCH rise to latched address/PSEL | 22 | 22 |
 | U26 propagation | 10 (74LS157) | 7 (74F157) |
-| IC4 address access | 55 | 15 |
+| IC4 address access, rated max | 55 | 35 |
 | GAL input setup | 7 | 7 |
-| Earliest setup-valid address capture | 94 | 51 |
+| Earliest setup-valid address capture | 94 | 71 |
 
-The 43ns difference is a model estimate, not measured savings. The GAL setup
-and clock-to-output values of 7ns are the existing GAL22V10D-10 timing
-assumptions; device-specific timing limits and loading must be confirmed.
+The improvement is 23ns using these estimates and speed grades, rather
+than the 43ns calculated under the earlier incorrect 15ns assumption.
+The GAL22V10D-10 setup and clock-to-output values of 7ns are consistent
+with the [Lattice device datasheet](https://www.latticesemi.com/-/media/LatticeSemi/Documents/DataSheets/GAL/GAL22V10DataSheet.ashx).
+Latch and multiplexer propagation, and the actual clock phase, remain
+estimates; the fitted devices and actual loading must be checked.
 
-For the illustrated alignment, the single-inverter GAL edge at 38ns is
-too early (setup is not satisfied until 51ns). Its next opportunity is
-100.5ns. With three inverters, the first edge moves to 58ns, which is late
-enough to capture the data but still one clock opportunity earlier than
-100.5ns. Thus an additional 20ns clock delay can recover **62.5 − 20 =
-42.5ns** in effective capture latency. This is conditional on the registered
-mapping condition being asserted at the chosen edge.
+For the earlier illustrative alignment, the single-inverter GAL edge
+at 38ns is too early and the next edge is 100.5ns. With three inverters,
+the candidate edges are 58ns and 120.5ns. **The rated 35ns SRAM does not
+satisfy setup at the hypothetical 58ns edge** (71ns required; −13ns slack).
+The passing board may have shorter actual propagation delays, a different
+clock phase, or both. For example, a hypothetical actual SRAM access of
+20ns would give setup at 56ns, making the 58ns edge a valid candidate.
+That is an illustrative effective delay, not a measurement or a new
+SRAM rating.
+
+In that conditional example, delaying the clock by 20ns can recover
+a missed 62.5ns sampling opportunity, or 42.5ns of effective latency.
+The registered mapping condition must also permit capture at that edge.
 
 The manual's Figure 37 (p.97) places its bus timing reference a quarter
 CLKOUT period after the preceding falling edge; the following falling edge
 is 187.5ns after that reference. ALATCH rises 11–15ns after the reference
 (Section 11.6, p.95). With an illustrative 13ns ALATCH rise delay, the
-sample is therefore at +174.5ns from ALATCH, with read data required by
-+144.5ns (30ns setup). This corrects the earlier illustrative diagram's
-+187.5/+157.5ns ALATCH-relative assumption. The precise threshold references
-and device delays must be accounted for in a worst-case timing budget.
+sample is at +174.5ns from ALATCH, with read data required by +144.5ns
+(30ns setup). Assuming 7ns GAL clock-to-output and a 70ns main RAM and
+return-buffer path (55 + 15):
 
-Assuming the main RAM and return-buffer path takes 70ns (55 + 15):
-
-| Example (ns from ALATCH rise) | 1 gate, 15ns | 3 gates, 15ns | 3 gates, 55ns |
+| Example (ns from ALATCH rise) | 1 gate, rated 35ns | 3 gates, rated 35ns | 3 gates, hypothetical 20ns actual |
 |---|---:|---:|---:|
-| Earliest setup-valid IC4 capture opportunity | 100.5 | 58 | 120.5 |
-| SA available after assumed 7ns tCO | 107.5 | 65 | 127.5 |
-| Projected CPU data available (+70) | 177.5 | 135 | 197.5 |
-| Margin to illustrative 144.5ns read deadline | −33 | +9.5 | −53 |
+| First address-setup-valid candidate edge | 100.5 | 120.5 | 58 |
+| Projected SA valid (+7) | 107.5 | 127.5 | 65 |
+| Projected CPU data available (+70) | 177.5 | 197.5 | 135 |
+| Settling margin to illustrative 144.5ns deadline | −33 | −53 | +9.5 |
 
-These are **conditional settling margins**, not guarantees that the page
-address remains correct throughout the data phase. The registered ALATCH2
-pulse propagates through PSEL_G and can subsequently force SA to page zero.
-In this example the three-inverter zero transition occurs near 190ns,
-after the nominal CPU sample at 174.5ns; the actual minimum clock-to-output,
-memory contamination delay, and data hold time are not established.
-Write timing must be checked separately: extending a cycle with READY does
-not necessarily delay the start of the main RAM write pulse.
+These are conditional projections, not measured board margins, and do not
+guarantee data hold. The ALATCH2 pulse propagates through PSEL_G and can
+subsequently force SA to page zero. In this example the three-inverter
+zero transition is near 190ns using the assumed maximum clock-to-output
+delay. The actual transition may occur earlier; minimum delays and write
+timing must be evaluated separately. READY wait states need not postpone
+the beginning of a write.
 
 #### Timing case B — IC4 newly enabled by registered MAP_SEL
 
-![Rev 24Q mapper-enable timing](PAGED_MEMORY_READ_TIMING_24Q_ENABLE.svg)
+![Rev 24Q mapper-enable timing — IDT6116SA35P](PAGED_MEMORY_READ_TIMING_24Q_ENABLE.svg)
 
-The address path and the enable path operate in parallel. A conservative
-data-valid condition, assuming no contention and /WE inactive, is:
+The address, chip-select and output-enable paths operate in parallel.
+Assuming no contention and /WE inactive:
 
 ```text
-tPIO = max(taddress + tAA, tCS + tCE, tOE + tOE_access)
+tPIO = max(taddress + tAA, tCS + tACS, tOE_assert + tOE)
 tSA_capture >= tPIO + tSU
 tSA_valid = tSA_capture + tCO
 ```
 
-When MAP_SEL is asserted at one GAL edge, the next edge is a candidate
-for capturing the translated data. The enable-to-data budget is:
+With /CS and /OE driven together by /MAP_SEL, and the address already
+stable, the registered enable-to-capture budget is:
 
 ```text
-tCE (and tOE_access) <= 62.5 - 7 - 7 = 48.5ns
+Available IC4 access time = 62.5 - 7 - 7 = 48.5ns
+IDT6116SA35P enable delay  = max(35,20) = 35ns
+Local enable-path slack   = 48.5 - 35 = 13.5ns
 ```
 
-A 15ns enable-access assumption gives 33.5ns margin; a 55ns assumption
-gives −6.5ns. The actual SRAM data sheet must establish the separate
-address, chip-enable and output-enable times. The diagram deliberately
-illustrates a different phase/initial-state example, including a possible
-page-zero interval before the CPU sample; it is not a claim that the
-passing hardware exhibits that exact trace.
+The **13.5ns slack** is the calculated local registered enable-path
+margin, assuming the stated GAL timings and negligible extra interconnect
+delay. It does not establish complete CPU read/write margin, address-path
+slack, or bus turnaround safety. If the old SRAM were an IDT 55ns grade
+with 50ns tACS, its corresponding local margin would be −1.5ns.
+Its actual device specification is not yet confirmed.
+
+The diagram illustrates a distinct phase and initial state, including a
+possible page-zero interval before the CPU sample. It is not a claim that
+the passing hardware exhibits that exact trace.
 
 #### Next experiment — faster address latches
 
-Replacing U2/U3 74LS373 with TTL-compatible 74F373 latches may give
-additional setup margin. As an illustrative estimate only, reducing
-ALATCH-to-latched-address/PSEL latency from 22ns to 9ns would change
-the address-path setup time from 51ns to 38ns:
+74F373 replacement latches have been ordered; the existing 74LS373
+configuration remains the tested reference. As an illustrative estimate,
+reducing ALATCH-to-latched-address/PSEL latency from 22ns to 9ns would
+move address-path setup readiness from 71ns to 58ns:
 
 | Address path (ns) | Current | Proposed |
 |---|---:|---:|
 | ALATCH to latched A0–A3 and PSEL | 22 | 9 |
 | 74F157 | 7 | 7 |
-| 15ns SRAM | 15 | 15 |
+| IDT6116SA35P address access | 35 | 35 |
 | GAL setup | 7 | 7 |
-| Setup satisfied | 51 | 38 |
-| Setup slack at example 58ns edge | 7 | 20 |
+| Setup satisfied | 71 | 58 |
+| Setup slack at hypothetical 58ns edge | −13 | 0 |
 
-This is potentially 13ns of extra input setup slack. It does not
-automatically improve the main RAM return deadline or guarantee correct
-SA hold timing. Earlier PSEL can also change which GAL edge first enables
-IC4. Check the actual 74F373 D-to-Q, latch-enable-to-Q, setup/hold and
-minimum propagation delays, loading, and local decoupling. Test U2/U3
-one at a time if practicable, with Rev 24Q, three clock inverters and
-zero RAM waits unchanged. **This latch upgrade is proposed, not tested.**
+The potential 13ns improvement is not a guaranteed latch substitution
+saving: ALATCH-to-valid includes the CPU's own timing. Faster latches do
+not directly change the 13.5ns registered enable-path budget, but may
+improve address setup and move PSEL recognition onto an earlier GAL edge.
+Check D-to-Q, latch-enable-to-Q, setup/hold, minimum propagation, loading
+and decoupling. Test U2/U3 individually if practicable, with Rev 24Q,
+three clock inverters and zero RAM waits unchanged. **Not yet tested.**
 
 #### Engineering status
 
