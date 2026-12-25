@@ -1,7 +1,7 @@
 Name     TMS9900_SBC_V4;
 PartNo   00;
-Date     06/05/26;
-Revision 24Q;
+Date     25/12/26;
+Revision 24X;
 Designer A. Cameron;
 Company  None;
 Assembly TMS99105 SBC;
@@ -24,7 +24,7 @@ Device   g22v10;
 */
 
 /* ---- INPUT PINS ---- */
-PIN  1 =  CLK;          /* 16MHz oscillator - wire TMS99105_CLKIN    */
+PIN  1 =  CLK;          /* CPU CLKIN through 3 series 74LS04s        */
 PIN  2 =  A0;           /* CPU address bit 0 (MSB)                   */
 PIN  3 =  A1;           /* CPU address bit 1                         */
 PIN  4 =  A2;           /* CPU address bit 2                         */
@@ -94,7 +94,9 @@ ROM_SEL = IS_ROM;
 RAM_SEL = !IS_ROM;
 
 /* WAIT: ROM only - RAM runs without wait states */
-WAIT = ROM_SEL;
+ WAIT = ROM_SEL; 
+
+/* WAIT = ROM_SEL # (!PSEL & IS_PAGED); */
 
 /*
   SA0-SA3: transparent mapping gated by PSEL
@@ -119,14 +121,17 @@ ALATCH2.D = !ALATCH;
   PSEL gated with our stabilized latch window at the 2nd clock cycle
   within ALATCH and works during the data cycle.
 */
-PSEL_G.D = !PSEL & ALATCH2;
+ PSEL_G.D = !PSEL & ALATCH2; 
+
+
 
 /*
   Both PSEL and PSEL_G ensure MAP_SEL is free of glitches.
   Use PSEL for early enabling of the 6116 to account for propagation
   delay in getting stable page addresses to the GAL.
 */
-MAP_SEL.D = !PSEL # !MAP_REG;
+ MAP_SEL.D = !PSEL # !MAP_REG; 
+
 
 /*
   Mapping condition.
@@ -136,10 +141,18 @@ MAP_SEL.D = !PSEL # !MAP_REG;
 */
 MAP_COND = PSEL_G & IS_PAGED; 
 
-SA0.D = PIO_D4 & MAP_COND;
-SA1.D = PIO_D5 & MAP_COND;
-SA2.D = PIO_D6 & MAP_COND;
-SA3.D = PIO_D7 & MAP_COND;
+/*
+  Rev 24X: load SA0-SA3 only at the edge that ends the ALATCH2 low
+  pulse (!ALATCH2 before the edge), hold at every other edge.
+  Measured on the board (3 x LS04 clock): ALATCH2 is low for one GAL
+  clock before MWE falls, and PSEL_G is inactive for the NEXT clock,
+  which in 24Q reloaded SA = 0 part way through a write (MIRROR fail).
+  Holding SA keeps the page through the whole write and read.
+*/
+SA0.D = !ALATCH2 & PIO_D4 & MAP_COND  #  ALATCH2 & SA0;
+SA1.D = !ALATCH2 & PIO_D5 & MAP_COND  #  ALATCH2 & SA1;
+SA2.D = !ALATCH2 & PIO_D6 & MAP_COND  #  ALATCH2 & SA2;
+SA3.D = !ALATCH2 & PIO_D7 & MAP_COND  #  ALATCH2 & SA3;
 
 /* Unused outputs */
 /* NC23 = 'b'0; */
@@ -171,6 +184,14 @@ SA3.D = PIO_D7 & MAP_COND;
   No 373 latch needed
   No OR gate needed
   PSEL -> GAL PIN 11
+
+  Rev 24X:
+      24Q with SA0-SA3 loaded once per cycle (at the edge after the
+      ALATCH2 low pulse) and held otherwise.  MAP_SEL, PSEL_G,
+      MAP_COND and everything else exactly as 24Q.
+      Verified 25/12/26 with: GAL clock = CPU CLKIN through 3 x
+      74LS04, U26 74F157, IC4 IDT6116SA35P, RAM /WE = MWE.
+      FETCH3, FETCH11 and MIRROR all pass; SMALLC99 compiles SIEVE.C.
 
   Rev 24Q:
       COMMON and ROM explicitly excluded from mapper page bits
