@@ -50,9 +50,11 @@ or in total 16 segments * 16 pages * 4k bytes or 1M bytes of memory.
     <img src="MemoryMapper.jpg" alt="Paged Memory Mapper Schematic" width="700">
 </p>
 
-*Schematic showing the GAL22V10 (U44) page mapper, 6116 mapper RAM (IC4),
-74LS157 segment address multiplexer (U26, now fitted with a 74F157), and CRU interface (U31). Note: when
-PSEL_G is high, SA0–SA3 are forced low — all segments map to physical page 0.*
+*Schematic showing the GAL22V10 (U44, rev 24X) page mapper, 6116 mapper RAM (IC4,
+fitted with an IDT6116SA35P), 74F157 segment address multiplexer (U26), and CRU
+interface (U31). U44's clock (GALCLK) is the CPU's CLKIN through three series
+74LS04s. Note: when PSEL_G is high, SA0–SA3 are forced low — all segments map to
+physical page 0. The full sheet is [`Schematic.png`](Schematic.png).*
 
 ### Page Mapper Timing — zero-wait-state hardware
 
