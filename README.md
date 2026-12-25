@@ -62,16 +62,18 @@ shows the intended relationship, not a measured timing trace.
 
 ![Original paged memory mapper timing](PSEL_TIMING.png)
 
-Hardware testing on 23–24 December 2026 established that the mapper can operate
-without RAM wait states at a 16MHz CPU clock, with the following configuration:
+Hardware testing on 23–25 December 2026 established that the mapper operates
+without RAM wait states at a 16MHz CPU clock, reads **and** writes, with the
+following configuration:
 
 | Device | Working configuration |
 |---|---|
 | U2/U3 | 74LS373 address/PSEL latches |
 | U26 | 74F157 segment-address multiplexer |
-| IC4 | 15ns 6116-compatible mapper SRAM |
-| U44 | GAL22V10D-10, unchanged Rev 24Q |
+| IC4 | IDT6116SA35P (35ns) mapper SRAM |
+| U44 | GAL22V10D-10, Rev 24X (24Q with SA0–SA3 loaded once per cycle and held) |
 | GAL clock | CPU CLKIN through three series 74LS04 inverters |
+| RAM /WE | MWE, unchanged |
 | RAM / ROM wait states | Zero / original ROM wait state retained |
 
 The 32MHz master oscillator and the CPU's 16MHz CLKIN are unchanged. Only the
@@ -99,8 +101,11 @@ test changes only the WAIT equation.
 | 74F157 | 55ns | 3 | 0 | Fail when older SRAM reinstalled |
 | 74F157 | 15ns | 3 | 0 | Pass again after restoring faster SRAM |
 | 74F157 | 15ns | 0 (direct) | 0 | Does not boot |
+| **74F157** | **35ns IDT** | **3** | **0** | **Rev 24X: boot, FETCH3, FETCH11 and MIRROR all pass** |
+| 74F157 | 55ns | 3 | 0 | Rev 24X: MIRROR passes, FETCH3 hangs |
 
-The successful tests reported:
+With Rev 24Q the three-inverter configuration fixed reads, but every mapped
+write was mirrored into page 0:
 
 ```text
 %MIRROR
@@ -113,6 +118,57 @@ fetch test 3: 189 per run, 400 runs per page
 no XOP:    -> 0 pages failed
 with XOP:  -> 0 pages failed
 ```
+
+#### Rev 24X — the write fix (25 December 2026)
+
+A logic-analyser capture during MIRROR (MWE, ALATCH2, SA3, PSEL_G) showed the
+cause of the mirrored writes:
+
+- ALATCH2 is low for one GAL clock; MWE falls about 20ns after ALATCH2 rises,
+  on the same edge that loads the page into SA0–SA3.
+- PSEL_G (`PSEL_G.D = !PSEL & ALATCH2`) is then inactive for the **next**
+  GAL clock, which falls inside the write.
+- In 24Q, `SAx.D = PIO_D(4+x) & PSEL_G & IS_PAGED` reloads on every edge,
+  so at that edge SA0–SA3 were reloaded as page 0 while MWE was still low.
+  The end of every mapped write landed in page 0. Reads mostly survived on
+  the RAM's output hold time.
+
+Rev 24X changes only the four SA equations. SA0–SA3 load once, at the edge
+that ends the ALATCH2 low pulse (the same edge 24Q already loaded the right
+page on), and hold at every other edge:
+
+```text
+SAx.D = !ALATCH2 & PIO_D(4+x) & MAP_COND  #  ALATCH2 & SAx;
+```
+
+MAP_SEL, PSEL_G, MAP_COND and the pinout are as in 24Q. Results with the
+working configuration above:
+
+```text
+%FETCH3
+fetch test 3: 189 per run, 400 runs per page
+no XOP:    -> 0 pages failed
+with XOP:  -> 0 pages failed
+%MIRROR
+mapped-write mirror test (128 words per page)
+seg 8: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+seg 9: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+0 pages mirrored
+%FETCH11
+page 11 fetch loop - capture now
+............
+0 bad runs of 600
+%smallc99 sieve.c /v
+SMALLC99: compiling SIEVE.C -> SIEVE.A99
+SMALLC99: wrote SIEVE.A99
+```
+
+- With 24X the page is captured on one edge only, with no later reload,
+  so IC4 must deliver it before that edge. The IDT6116SA35P does; the
+  original 55ns 6116 passes MIRROR but FETCH3 hangs.
+- An external gate on the RAM's /WE was tried and is not needed: ALATCH2's
+  low pulse ends before MWE falls, so `MWE OR ALATCH2` never produced a
+  write (the board stopped). With 24X, RAM /WE stays on MWE.
 
 With 16MHz CLKIN, the GAL clock period is 62.5ns and CPU CLKOUT has a
 250ns period. For a 50% duty cycle and an illustrative 10ns gate delay,
@@ -131,8 +187,8 @@ The SBC uses a GAL22V10 (U44) as a page mapper providing:
 - CRU-based programming via `LDCR`/`STCR` at `MAP_WIN_BASE = 0x80C0`
 - PSEL controlled via ST7 in the status register (set by the PSEL XOPs)
 
-The GAL source (WinCUPL, rev 24Q) is [`U44_GAL22V10.PLD`](U44_GAL22V10.PLD).
-Its active equations remain unchanged:
+The GAL source (WinCUPL, rev 24X) is [`U44_GAL22V10.PLD`](U44_GAL22V10.PLD).
+Its active equations:
 
 | Output | Equation | Purpose |
 |---|---|---|
@@ -141,14 +197,17 @@ Its active equations remain unchanged:
 | `ALATCH2` (registered) | `ALATCH2.D = !ALATCH` | Registered inverse of ALATCH |
 | `PSEL_G` (registered) | `PSEL_G.D = !PSEL & ALATCH2` | Mapping enabled when the previous ALATCH2 state permits it |
 | `MAP_SEL` (registered) | `MAP_SEL.D = !PSEL # !MAP_REG` | Enables IC4 during mapped access or mapper CRU access |
-| `SA0`–`SA3` (registered) | `SAx.D = PIO_D(4+x) & PSEL_G & IS_PAGED` | Page bits, forced to zero if mapping is not permitted |
+| `SA0`–`SA3` (registered) | `SAx.D = !ALATCH2 & PIO_D(4+x) & PSEL_G & IS_PAGED # ALATCH2 & SAx` | Page bits: loaded at the edge ending the ALATCH2 pulse (zero if mapping is not permitted), held at every other edge |
 
 PSEL is latched by U3, transparent while ALATCH is high; IC4's /CS and
 /OE are both driven by physical /MAP_SEL. PSEL_G and MAP_SEL have
 active-low physical pins; the equations use their logical asserted
 values. At each rising GAL clock edge, registers sample the **previous**
-registered state of other outputs. SA outputs are updated every edge,
-not latched once for an entire bus transaction.
+registered state of other outputs. In Rev 24X the SA outputs are loaded
+once per bus cycle and held; in 24Q they were reloaded at every edge.
+
+The two timing cases below are the Rev 24Q analysis that led to 24X, kept
+for reference.
 
 #### Timing case A — consecutive mapped accesses (IC4 already enabled)
 
@@ -259,7 +318,8 @@ zero RAM waits unchanged. **This latch upgrade is proposed, not tested.**
 
 #### Engineering status
 
-The three-inverter configuration is the working reference, not yet a
+Rev 24X with three clock inverters, a 74F157 and the IDT6116SA35P is the
+working reference: reads and writes pass and SMALLC99 runs. It is not yet a
 worst-case timing-qualified design. Actual delay varies with device,
 supply, temperature and loading. Repeat cold and warm boot tests and
 FETCH3/MIRROR, check that unrelated pages (especially page zero) remain
